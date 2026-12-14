@@ -46,7 +46,6 @@ final class HealthKitHeartRateService: HeartRateProviding {
     func heartRateStream() -> AsyncStream<Double>{
         let hkCourt: HKUnit = HKUnit.count().unitDivided(by: .minute())
 
-        func handleSamples(_ samples: [HKSample]?, _ continuation: AsyncStream<Double>.Continuation) {
         // Only samples from the last few minutes count as "current".
         // `.strictStartDate` requires the sample to start after this date.
         // `end: nil` leaves the upper bound open, so newly recorded samples
@@ -57,30 +56,43 @@ final class HealthKitHeartRateService: HeartRateProviding {
             options: .strictStartDate
         )
 
-            guard let samples = samples as? [HKQuantitySample] else { return }
-            guard let latest = samples.last else { return }
-
-            let heartRate = latest.quantity.doubleValue(for: hkCourt)
-            continuation.yield(heartRate)
-        }
-
         return AsyncStream { continuation in
+            /// Emits the newest sample in `samples`.
+            ///
+            /// An error is not the same as "no new readings": without this branch
+            /// the stream would stay open and silent forever, which looks identical
+            /// to a quiet heart. Log it and finish the stream instead.
+            func emit(_ samples: [HKSample]?, _ error: Error?) {
+                if let error = error {
+                    print("Heart rate query failed: \(error.localizedDescription)")
+                    continuation.finish()
+                    return
+                }
+
+                guard let samples = samples as? [HKQuantitySample] else { return }
+                guard let latest = samples.last else { return }
+
+                let heartRate = latest.quantity.doubleValue(for: hkCourt)
+                continuation.yield(heartRate)
+            }
+
             let query = HKAnchoredObjectQuery(
                 type: heartRateType,
                 predicate: predicate,
                 anchor: nil,
                 limit: HKObjectQueryNoLimit,
                 resultsHandler: { query, samples, deleted, anchor, error in
-                    handleSamples(samples, continuation)
+                    emit(samples, error)
                 }
             )
 
 
             // update handler keeps the stream alive
             query.updateHandler = { query, samples, deleted, anchor, error in
-                handleSamples(samples, continuation)
+                emit(samples, error)
             }
 
+            // Finishing the stream also runs this, so a failed query stops itself.
             continuation.onTermination = { @Sendable _ in
                 self.healthStore.stop(query)
             }
