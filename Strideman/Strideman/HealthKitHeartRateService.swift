@@ -9,6 +9,13 @@ final class HealthKitHeartRateService: HeartRateProviding {
     // Safe because .heartRate always exists as a defined constant.
     private let heartRateType = HKQuantityType.quantityType(forIdentifier: HKQuantityTypeIdentifier.heartRate)!
 
+    /// How far back the query looks for readings.
+    ///
+    /// Without a start date an anchored query returns the whole heart-rate history,
+    /// so the "current" reading can be the newest sample even if it is days old
+    /// (for example right after a fresh install).
+    private let lookback: TimeInterval = 5 * 60
+
     func requestAuthorization() async -> Bool {
         // guard prevents execution if HealthKit is not available
         // similar to nesting the rest of the code in an if statement.
@@ -40,6 +47,16 @@ final class HealthKitHeartRateService: HeartRateProviding {
         let hkCourt: HKUnit = HKUnit.count().unitDivided(by: .minute())
 
         func handleSamples(_ samples: [HKSample]?, _ continuation: AsyncStream<Double>.Continuation) {
+        // Only samples from the last few minutes count as "current".
+        // `.strictStartDate` requires the sample to start after this date.
+        // `end: nil` leaves the upper bound open, so newly recorded samples
+        // keep flowing in as long as the query lives.
+        let predicate = HKQuery.predicateForSamples(
+            withStart: Date().addingTimeInterval(-lookback),
+            end: nil,
+            options: .strictStartDate
+        )
+
             guard let samples = samples as? [HKQuantitySample] else { return }
             guard let latest = samples.last else { return }
 
@@ -50,7 +67,7 @@ final class HealthKitHeartRateService: HeartRateProviding {
         return AsyncStream { continuation in
             let query = HKAnchoredObjectQuery(
                 type: heartRateType,
-                predicate: nil,
+                predicate: predicate,
                 anchor: nil,
                 limit: HKObjectQueryNoLimit,
                 resultsHandler: { query, samples, deleted, anchor, error in
