@@ -6,7 +6,7 @@ import Foundation
 ///
 /// It simulates a workout instead of teleporting between zones:
 ///   - starts at a resting rate,
-///   - climbs one step every `secondsPerStep`,
+///   - climbs one step every `samplesPerStep` samples,
 ///   - turns around at the top and recovers back down,
 ///   - each sample eases toward the step's target instead of jumping to it,
 ///   - a small random error keeps the number from looking artificial.
@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Python equivalent:
 ///     def heart_rate_stream():
-///         level, direction, seconds_at_level, current = 0, 1, 0, LEVELS[0]
+///         level, direction, samples_at_level, current = 0, 1, 0, LEVELS[0]
 ///         while True:
 ///             ...
 ///             yield current + random.uniform(-5, 5)
@@ -26,12 +26,27 @@ struct MockHeartRateService: HeartRateProviding {
     /// level sits at the middle of its zone and the noise below can't cross over.
     private let levels: [Double] = [100, 120, 140, 160, 180]
 
-    /// How long to stay at one level before moving to the next.
-    /// Bigger = fewer zone changes: 45s means a full climb takes ~3 minutes.
-    private let secondsPerStep = 45
+    /// How many samples to stay at one level before moving to the next.
+    /// With the default one-second interval, 45 samples is 45 seconds, so a
+    /// full climb takes ~3 minutes and zone changes stay rare.
+    private let samplesPerStep: Int
 
     /// Visible jitter, so the number is not perfectly flat.
     private let error = -5.0...5.0
+
+    /// Time between two emitted samples.
+    ///
+    /// Always one second in the app. Tests pass a much shorter interval so
+    /// they can read a couple hundred samples in a few hundred milliseconds.
+    private let sampleInterval: Duration
+
+    init(
+        samplesPerStep: Int = 45,
+        sampleInterval: Duration = .seconds(1)
+    ) {
+        self.samplesPerStep = samplesPerStep
+        self.sampleInterval = sampleInterval
+    }
 
     func requestAuthorization() async -> Bool {
         // Nothing to authorize: this is what lets it run in the simulator.
@@ -43,15 +58,15 @@ struct MockHeartRateService: HeartRateProviding {
             let task = Task {
                 var levelIndex = 0
                 var direction = 1          // +1 = climbing, -1 = recovering
-                var secondsAtLevel = 0
+                var samplesAtLevel = 0
                 var current = levels[0]
 
                 while !Task.isCancelled {
                     // Advance one step and bounce between the lowest and highest level.
                     // Picking a random level instead used to jump 100 -> 180, a four-zone
                     // change in one sample, which no real workout produces.
-                    if secondsAtLevel >= secondsPerStep {
-                        secondsAtLevel = 0
+                    if samplesAtLevel >= samplesPerStep {
+                        samplesAtLevel = 0
                         if levelIndex == levels.count - 1 { direction = -1 }
                         if levelIndex == 0 { direction = 1 }
                         levelIndex += direction
@@ -62,8 +77,8 @@ struct MockHeartRateService: HeartRateProviding {
                     current += (levels[levelIndex] - current) * 0.2
                     continuation.yield(current + Double.random(in: error))
 
-                    secondsAtLevel += 1
-                    try? await Task.sleep(for: .seconds(1))
+                    samplesAtLevel += 1
+                    try? await Task.sleep(for: sampleInterval)
                 }
             }
 
